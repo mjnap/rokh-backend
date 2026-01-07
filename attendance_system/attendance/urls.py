@@ -1,0 +1,12 @@
+from django.urls import path
+from .views import *
+
+urlpatterns = [
+    path('teacher/create/', ClassroomCreateView.as_view(), name='create-classroom'),
+    path('teacher/mine/', TeacherMyClassroomsView.as_view(), name='teacher-classrooms'),
+    path('teacher/students/', InstructorStudentsView.as_view(), name='instructor-students'),
+    path('student/mine/', StudentMyClassroomsView.as_view(), name='student-classrooms'),
+    path('student/join/', JoinClassRequestView.as_view(), name='join-class'),
+    path('approve/<int:pk>/', ApproveMembershipView.as_view(), name='approve-member'),
+    path('<int:classroom_id>/attendance/', AttendanceListView.as_view(), name='attendance-list'),
+]

@@ -1,0 +1,143 @@
+import random, string
+from rest_framework import generics, permissions, status
+from rest_framework.response import Response
+from rest_framework.views import APIView
+from .models import Classroom, ClassMembership, AttendanceRecord
+from .serializers import (
+    ClassJoinSerializer, StudentClassroomSerializer, TeacherClassroomSerializer,
+    ClassroomCreateSerializer, ClassMembershipSerializer, AttendanceRecordSerializer,
+    StudentWithCoursesSerializer
+)
+from .services import InstructorStudentService
+from .permissions import IsTeacher
+from users.models import CustomUser
+
+
+# استاد: ایجاد کلاس
+class ClassroomCreateView(generics.CreateAPIView):
+    serializer_class = ClassroomCreateSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def perform_create(self, serializer):
+        code = ''.join(random.choices(string.ascii_uppercase + string.digits, k=6))
+        serializer.save(teacher=self.request.user, code=code)
+
+
+# استاد: دیدن همه کلاس‌های خودش
+class TeacherMyClassroomsView(generics.ListAPIView):
+    serializer_class = TeacherClassroomSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        return Classroom.objects.filter(teacher=self.request.user)
+
+
+class StudentMyClassroomsView(generics.ListAPIView):
+    serializer_class = StudentClassroomSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        memberships = ClassMembership.objects.filter(
+            student=self.request.user,
+            is_approved=True
+        )
+
+        classroom_ids = memberships.values_list("classroom_id", flat=True)
+        queryset = Classroom.objects.filter(id__in=classroom_ids)
+
+        for classroom in queryset:
+            membership = memberships.get(classroom=classroom)
+
+            absences = AttendanceRecord.objects.filter(
+                membership=membership,
+                is_present=False
+            ).count()
+
+            classroom.absence_count = absences
+
+        return queryset
+
+
+# دانشجو: درخواست عضویت با 
+# کد کلاس
+class JoinClassRequestView(generics.CreateAPIView):
+    permission_classes = [permissions.IsAuthenticated]
+    serializer_class = ClassJoinSerializer
+
+    def create(self, request, *args, **kwargs):
+        serializer = self.get_serializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+
+        code = serializer.validated_data['code']
+
+        try:
+            classroom = Classroom.objects.get(code=code)
+        except Classroom.DoesNotExist:
+            return Response({'error': 'کلاسی با این کد پیدا نشد'}, status=404)
+
+        membership, created = ClassMembership.objects.get_or_create(
+            student=request.user,
+            classroom=classroom
+        )
+
+        if not created:
+            return Response({'message': 'درخواست شما قبلاً ثبت شده است.'})
+
+        return Response({'message': 'درخواست عضویت با موفقیت ثبت شد و منتظر تأیید استاد است.'})
+
+
+# استاد: تأیید درخواست عضویت دانشجو
+class ApproveMembershipView(generics.UpdateAPIView):
+    queryset = ClassMembership.objects.all()
+    serializer_class = ClassMembershipSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def update(self, request, *args, **kwargs):
+        membership = self.get_object()
+        if membership.classroom.teacher != request.user:
+            return Response({'error': 'شما اجازه تأیید این عضو را ندارید'}, status=403)
+        membership.is_approved = True
+        membership.save()
+        return Response({'message': 'دانشجو با موفقیت تأیید شد'})
+
+
+# استاد یا دانشجو: لیست حضور و غیاب کلاس در یک روز
+class AttendanceListView(generics.ListAPIView):
+    serializer_class = AttendanceRecordSerializer
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get_queryset(self):
+        classroom_id = self.kwargs['classroom_id']
+        date = self.request.query_params.get('date')
+        if date:
+            return AttendanceRecord.objects.filter(membership__classroom_id=classroom_id, date=date)
+        return AttendanceRecord.objects.filter(membership__classroom_id=classroom_id)
+
+
+# Instructor-only API: Get students with shared courses and attendance data
+class InstructorStudentsView(APIView):
+    """
+    API endpoint accessible only by instructors/teachers.
+    Returns list of students who share at least one course with the instructor,
+    including attendance data for each shared course.
+    """
+    permission_classes = [IsTeacher]
+
+    def get(self, request):
+        # Get students with shared courses and attendance data
+        students_data = InstructorStudentService.get_students_with_shared_courses(request.user)
+        
+        # Format response according to specification
+        response_data = []
+        for data in students_data:
+            student = data['student']
+            courses = data['courses']
+            
+            response_data.append({
+                'id': str(student.id),
+                'name': student.name,
+                'avatar': student.avatar,
+                'courses': courses
+            })
+        
+        return Response(response_data)
