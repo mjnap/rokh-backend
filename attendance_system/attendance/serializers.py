@@ -70,3 +70,12 @@ class StudentWithCoursesSerializer(serializers.Serializer):
     name = serializers.CharField()
     avatar = serializers.CharField(allow_null=True)
     courses = CourseAttendanceSerializer(many=True)
+
+
+class TeacherDetailsSerializer(serializers.Serializer):
+    """Serializer for teacher details response"""
+    username = serializers.CharField()
+    name = serializers.CharField()
+    studentCount = serializers.IntegerField()
+    classCount = serializers.IntegerField()
+    avatar = serializers.CharField(allow_null=True)

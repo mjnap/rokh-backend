@@ -4,6 +4,7 @@ from .views import *
 urlpatterns = [
     path('teacher/create/', ClassroomCreateView.as_view(), name='create-classroom'),
     path('teacher/mine/', TeacherMyClassroomsView.as_view(), name='teacher-classrooms'),
+    path('teacher/details/', TeacherDetailsView.as_view(), name='teacher-details'),
     path('teacher/students/', InstructorStudentsView.as_view(), name='instructor-students'),
     path('student/mine/', StudentMyClassroomsView.as_view(), name='student-classrooms'),
     path('student/join/', JoinClassRequestView.as_view(), name='join-class'),

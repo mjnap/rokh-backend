@@ -6,7 +6,7 @@ from .models import Classroom, ClassMembership, AttendanceRecord
 from .serializers import (
     ClassJoinSerializer, StudentClassroomSerializer, TeacherClassroomSerializer,
     ClassroomCreateSerializer, ClassMembershipSerializer, AttendanceRecordSerializer,
-    StudentWithCoursesSerializer
+    StudentWithCoursesSerializer, TeacherDetailsSerializer
 )
 from .services import InstructorStudentService
 from .permissions import IsTeacher
@@ -141,3 +141,40 @@ class InstructorStudentsView(APIView):
             })
         
         return Response(response_data)
+
+
+# Teacher details API: Get teacher's profile information
+class TeacherDetailsView(APIView):
+    """
+    API endpoint to get teacher's details including student count and class count.
+    Accessible by authenticated teachers.
+    """
+    permission_classes = [IsTeacher]
+
+    def get(self, request):
+        teacher = request.user
+        
+        # Get all classrooms taught by this teacher
+        classrooms = Classroom.objects.filter(teacher=teacher)
+        class_count = classrooms.count()
+        
+        # Get all unique approved students across all classrooms
+        # Count distinct students who are approved members of the teacher's classrooms
+        student_count = ClassMembership.objects.filter(
+            classroom__in=classrooms,
+            is_approved=True,
+            student__role=CustomUser.STUDENT
+        ).values('student').distinct().count()
+        
+        response_data = {
+            'username': teacher.username,
+            'name': teacher.name,
+            'studentCount': student_count,
+            'classCount': class_count,
+            'avatar': teacher.avatar
+        }
+        
+        serializer = TeacherDetailsSerializer(data=response_data)
+        serializer.is_valid()  # Validate structure
+        
+        return Response(serializer.validated_data)
