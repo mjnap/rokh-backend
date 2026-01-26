@@ -14,3 +14,14 @@ class IsTeacher(permissions.BasePermission):
         )
 
 
+class IsStudent(permissions.BasePermission):
+    """
+    Permission class to allow access only to users with student role.
+    """
+    def has_permission(self, request, view):
+        return (
+            request.user and
+            request.user.is_authenticated and
+            request.user.role == CustomUser.STUDENT
+        )
+

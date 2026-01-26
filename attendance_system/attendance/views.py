@@ -6,10 +6,10 @@ from .models import Classroom, ClassMembership, AttendanceRecord
 from .serializers import (
     ClassJoinSerializer, StudentClassroomSerializer, TeacherClassroomSerializer,
     ClassroomCreateSerializer, ClassMembershipSerializer, AttendanceRecordSerializer,
-    StudentWithCoursesSerializer, TeacherDetailsSerializer
+    StudentWithCoursesSerializer, TeacherDetailsSerializer, StudentDetailsSerializer
 )
 from .services import InstructorStudentService
-from .permissions import IsTeacher
+from .permissions import IsTeacher, IsStudent
 from users.models import CustomUser
 
 
@@ -175,6 +175,44 @@ class TeacherDetailsView(APIView):
         }
         
         serializer = TeacherDetailsSerializer(data=response_data)
+        serializer.is_valid()  # Validate structure
+        
+        return Response(serializer.validated_data)
+
+
+# Student details API: Get student's profile information
+class StudentDetailsView(APIView):
+    """
+    API endpoint to get student's details including class count and total absence count.
+    Accessible by authenticated students.
+    """
+    permission_classes = [IsStudent]
+
+    def get(self, request):
+        student = request.user
+        
+        # Get all approved classroom memberships for this student
+        memberships = ClassMembership.objects.filter(
+            student=student,
+            is_approved=True
+        )
+        class_count = memberships.count()
+        
+        # Get total absence count across all approved memberships
+        total_absence_count = AttendanceRecord.objects.filter(
+            membership__in=memberships,
+            is_present=False
+        ).count()
+        
+        response_data = {
+            'username': student.username,
+            'name': student.name,
+            'classCount': class_count,
+            'totalAbsenceCount': total_absence_count,
+            'avatar': student.avatar
+        }
+        
+        serializer = StudentDetailsSerializer(data=response_data)
         serializer.is_valid()  # Validate structure
         
         return Response(serializer.validated_data)

@@ -7,6 +7,7 @@ urlpatterns = [
     path('teacher/details/', TeacherDetailsView.as_view(), name='teacher-details'),
     path('teacher/students/', InstructorStudentsView.as_view(), name='instructor-students'),
     path('student/mine/', StudentMyClassroomsView.as_view(), name='student-classrooms'),
+    path('student/details/', StudentDetailsView.as_view(), name='student-details'),
     path('student/join/', JoinClassRequestView.as_view(), name='join-class'),
     path('approve/<int:pk>/', ApproveMembershipView.as_view(), name='approve-member'),
     path('<int:classroom_id>/attendance/', AttendanceListView.as_view(), name='attendance-list'),

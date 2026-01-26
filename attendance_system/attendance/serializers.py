@@ -79,3 +79,12 @@ class TeacherDetailsSerializer(serializers.Serializer):
     studentCount = serializers.IntegerField()
     classCount = serializers.IntegerField()
     avatar = serializers.CharField(allow_null=True)
+
+
+class StudentDetailsSerializer(serializers.Serializer):
+    """Serializer for student details response"""
+    username = serializers.CharField()
+    name = serializers.CharField()
+    classCount = serializers.IntegerField()
+    totalAbsenceCount = serializers.IntegerField()
+    avatar = serializers.CharField(allow_null=True)
