@@ -88,3 +88,16 @@ class StudentDetailsSerializer(serializers.Serializer):
     classCount = serializers.IntegerField()
     totalAbsenceCount = serializers.IntegerField()
     avatar = serializers.CharField(allow_null=True)
+
+
+class ClassParticipantSerializer(serializers.Serializer):
+    """Serializer for class participant information"""
+    avatar = serializers.CharField(allow_null=True)
+    name = serializers.CharField()
+    absences = serializers.IntegerField()
+
+
+class ClassParticipantsResponseSerializer(serializers.Serializer):
+    """Serializer for class participants API response"""
+    participants = ClassParticipantSerializer(many=True)
+    total_participants = serializers.IntegerField()

@@ -6,7 +6,8 @@ from .models import Classroom, ClassMembership, AttendanceRecord
 from .serializers import (
     ClassJoinSerializer, StudentClassroomSerializer, TeacherClassroomSerializer,
     ClassroomCreateSerializer, ClassMembershipSerializer, AttendanceRecordSerializer,
-    StudentWithCoursesSerializer, TeacherDetailsSerializer, StudentDetailsSerializer
+    StudentWithCoursesSerializer, TeacherDetailsSerializer, StudentDetailsSerializer,
+    ClassParticipantSerializer, ClassParticipantsResponseSerializer
 )
 from .services import InstructorStudentService
 from .permissions import IsTeacher, IsStudent
@@ -214,5 +215,66 @@ class StudentDetailsView(APIView):
         
         serializer = StudentDetailsSerializer(data=response_data)
         serializer.is_valid()  # Validate structure
+        
+        return Response(serializer.validated_data)
+
+
+# Class participants API: Get participants information for a specific class
+class ClassParticipantsView(APIView):
+    """
+    API endpoint to get participants information for a specific class.
+    Returns student avatar, name, and absence count for each participant.
+    Only accessible by the teacher of the class.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def get(self, request, classroom_id):
+        try:
+            classroom = Classroom.objects.get(id=classroom_id)
+        except Classroom.DoesNotExist:
+            return Response(
+                {'error': 'کلاس با این شناسه پیدا نشد'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        
+        # Check if the user is the teacher of this class
+        if classroom.teacher != request.user:
+            return Response(
+                {'error': 'شما اجازه دسترسی به این کلاس را ندارید'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        
+        # Get all approved memberships for this classroom
+        memberships = ClassMembership.objects.filter(
+            classroom=classroom,
+            is_approved=True
+        ).select_related('student')
+        
+        # Build participants list with absence counts
+        participants = []
+        for membership in memberships:
+            student = membership.student
+            
+            # Count absences for this student in this class
+            absence_count = AttendanceRecord.objects.filter(
+                membership=membership,
+                is_present=False
+            ).count()
+            
+            participants.append({
+                'avatar': student.avatar,
+                'name': student.name,
+                'absences': absence_count
+            })
+        
+        # Prepare response data
+        response_data = {
+            'participants': participants,
+            'total_participants': len(participants)
+        }
+        
+        # Validate response structure
+        serializer = ClassParticipantsResponseSerializer(data=response_data)
+        serializer.is_valid(raise_exception=True)
         
         return Response(serializer.validated_data)

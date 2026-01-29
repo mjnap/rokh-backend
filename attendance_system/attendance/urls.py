@@ -11,4 +11,5 @@ urlpatterns = [
     path('student/join/', JoinClassRequestView.as_view(), name='join-class'),
     path('approve/<int:pk>/', ApproveMembershipView.as_view(), name='approve-member'),
     path('<int:classroom_id>/attendance/', AttendanceListView.as_view(), name='attendance-list'),
+    path('<int:classroom_id>/participants/', ClassParticipantsView.as_view(), name='class-participants'),
 ]
