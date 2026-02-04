@@ -4,10 +4,17 @@ from django.contrib.auth import authenticate
 
 class UserSerializer(serializers.ModelSerializer):
     """Serializer for user data in API responses"""
+    avatar = serializers.SerializerMethodField()
+    
     class Meta:
         model = CustomUser
         fields = ['id', 'username', 'name', 'role', 'avatar']
-        read_only_fields = ['id', 'username', 'name', 'role', 'avatar']
+        read_only_fields = ['id', 'username', 'name', 'role']
+    
+    def get_avatar(self, obj):
+        """Return full avatar URL from avatar folder"""
+        request = self.context.get('request') if self.context else None
+        return obj.get_avatar_url(request=request)
 
 class RegisterSerializer(serializers.ModelSerializer):
     password = serializers.CharField(write_only=True)

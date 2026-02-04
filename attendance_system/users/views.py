@@ -10,7 +10,14 @@ from django.conf import settings
 from django.core.files.storage import default_storage
 from django.core.files.base import ContentFile
 import os
+import cv2
+import numpy as np
 from pathlib import Path
+from attendance_model.extract_faces import (
+    extract_faces_from_images, 
+    MultipleFacesError, 
+    NoFaceDetectedError
+)
 
 
 class RegisterView(generics.CreateAPIView):
@@ -84,56 +91,122 @@ class UploadPhotosView(APIView):
         user = request.user
         username = user.username
         
-        # Create user's image directory if it doesn't exist
+        # Check if this is the first photo upload
+        current_images = user.images if user.images else []
+        is_first_photo = len(current_images) == 0
+        
+        # Create user's image directories if they don't exist
         user_image_dir = Path(settings.MEDIA_ROOT) / 'images' / username
         user_image_dir.mkdir(parents=True, exist_ok=True)
         
-        uploaded_paths = []
-        current_images = user.images if user.images else []
+        avatar_dir = user_image_dir / 'avatar'
+        avatar_dir.mkdir(parents=True, exist_ok=True)
         
-        # Find the next number to start from
-        existing_numbers = []
-        for img_path in current_images:
-            try:
-                filename = os.path.basename(img_path)
-                number = int(filename.split('.')[0])
-                existing_numbers.append(number)
-            except (ValueError, IndexError):
-                continue
+        dataset_dir = user_image_dir / 'dataset'
+        dataset_dir.mkdir(parents=True, exist_ok=True)
         
-        next_number = max(existing_numbers) + 1 if existing_numbers else 1
+        dataset_paths = []
+        warnings = []
         
-        # Save each photo
+        # Find the next number to start from for dataset images
+        existing_dataset_numbers = []
+        if os.path.exists(dataset_dir):
+            for img_file in dataset_dir.glob('*.jpg'):
+                try:
+                    number = int(img_file.stem)
+                    existing_dataset_numbers.append(number)
+                except (ValueError, IndexError):
+                    continue
+        
+        next_dataset_number = max(existing_dataset_numbers) + 1 if existing_dataset_numbers else 1
+        
+        # Process each photo
         for photo in photos:
             # Validate file type
             if not photo.content_type.startswith('image/'):
                 continue
             
+            # Reset file pointer to beginning
+            photo.seek(0)
+            
             # Determine file extension
             ext = photo.name.split('.')[-1] if '.' in photo.name else 'jpg'
-            filename = f"{next_number}.{ext}"
-            file_path = user_image_dir / filename
             
-            # Save the file
-            with open(file_path, 'wb+') as destination:
-                for chunk in photo.chunks():
-                    destination.write(chunk)
+            # Extract faces from the photo
+            extracted_faces = []
+            try:
+                extracted_faces = extract_faces_from_images([photo], strict_single_face=True)
+            except MultipleFacesError as e:
+                return Response(
+                    {'error': f'Photo "{photo.name}": {str(e)}'}, 
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+            except NoFaceDetectedError as e:
+                # If it's the first photo, we still want to save it even if face extraction fails
+                if is_first_photo:
+                    # Save the raw image but warn about no face detected
+                    warnings.append(f'Photo "{photo.name}": {str(e)}. Image saved but no face data extracted.')
+                else:
+                    return Response(
+                        {'error': f'Photo "{photo.name}": {str(e)}'}, 
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
+            except Exception as e:
+                # If it's the first photo, we still want to save it even if face extraction fails
+                if not is_first_photo:
+                    return Response(
+                        {'error': f'Error processing photo "{photo.name}": {str(e)}'}, 
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
             
-            # Create relative path for storage
-            relative_path = f"images/{username}/{filename}"
-            uploaded_paths.append(relative_path)
-            current_images.append(relative_path)
-            next_number += 1
+            # If this is the first photo, save the raw image (even if no faces detected)
+            if is_first_photo:
+                # Save raw image to avatar folder only
+                avatar_filename = f"avatar.{ext}"
+                avatar_file_path = avatar_dir / avatar_filename
+                
+                photo.seek(0)
+                with open(avatar_file_path, 'wb+') as destination:
+                    for chunk in photo.chunks():
+                        destination.write(chunk)
+                
+                # Update user's avatar field
+                avatar_relative_path = f"images/{username}/avatar/{avatar_filename}"
+                user.avatar = avatar_relative_path
+                
+                is_first_photo = False  # Only the first photo in the batch gets this treatment
+            
+            # Save all extracted faces to dataset folder
+            if not extracted_faces:
+                continue  # Skip photos with no faces detected (except first photo which is already saved)
+            
+            for face_img in extracted_faces:
+                face_filename = f"{next_dataset_number}.jpg"
+                face_file_path = dataset_dir / face_filename
+                
+                # Save the face image
+                cv2.imwrite(str(face_file_path), face_img)
+                
+                # Add to dataset paths
+                face_relative_path = f"images/{username}/dataset/{face_filename}"
+                dataset_paths.append(face_relative_path)
+                current_images.append(face_relative_path)
+                next_dataset_number += 1
         
         # Update user's images field
         user.images = current_images
         user.save()
         
-        return Response({
-            'message': f'Successfully uploaded {len(uploaded_paths)} photo(s)',
-            'uploaded_paths': uploaded_paths,
+        response_data = {
+            'message': f'Successfully uploaded {len(photos)} photo(s) and extracted {len(dataset_paths)} face(s)',
+            'dataset_paths': dataset_paths,
             'total_photos': len(current_images)
-        }, status=status.HTTP_200_OK)
+        }
+        
+        if warnings:
+            response_data['warnings'] = warnings
+        
+        return Response(response_data, status=status.HTTP_200_OK)
 
 
 class ListPhotosView(APIView):
@@ -147,10 +220,17 @@ class ListPhotosView(APIView):
         user = request.user
         images = user.images if user.images else []
         
+        # Filter to only show photos from dataset folder
+        username = user.username
+        dataset_images = [
+            img_path for img_path in images 
+            if f"images/{username}/dataset/" in img_path
+        ]
+        
         # Convert relative paths to full URLs
         image_urls = []
         base_url = request.build_absolute_uri('/').rstrip('/')
-        for img_path in images:
+        for img_path in dataset_images:
             # Construct full URL
             image_url = f"{base_url}{settings.MEDIA_URL}{img_path}"
             image_urls.append({
@@ -160,7 +240,7 @@ class ListPhotosView(APIView):
         
         return Response({
             'username': user.username,
-            'total_photos': len(images),
+            'total_photos': len(dataset_images),
             'photos': image_urls
         }, status=status.HTTP_200_OK)
 

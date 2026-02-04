@@ -137,7 +137,7 @@ class InstructorStudentsView(APIView):
             response_data.append({
                 'id': str(student.id),
                 'name': student.name,
-                'avatar': student.avatar,
+                'avatar': student.get_avatar_url(request=request),
                 'courses': courses
             })
         
@@ -172,7 +172,7 @@ class TeacherDetailsView(APIView):
             'name': teacher.name,
             'studentCount': student_count,
             'classCount': class_count,
-            'avatar': teacher.avatar
+            'avatar': teacher.get_avatar_url(request=request)
         }
         
         serializer = TeacherDetailsSerializer(data=response_data)
@@ -210,7 +210,7 @@ class StudentDetailsView(APIView):
             'name': student.name,
             'classCount': class_count,
             'totalAbsenceCount': total_absence_count,
-            'avatar': student.avatar
+            'avatar': student.get_avatar_url(request=request)
         }
         
         serializer = StudentDetailsSerializer(data=response_data)
@@ -262,7 +262,7 @@ class ClassParticipantsView(APIView):
             ).count()
             
             participants.append({
-                'avatar': student.avatar,
+                'avatar': student.get_avatar_url(request=request),
                 'name': student.name,
                 'absences': absence_count
             })
