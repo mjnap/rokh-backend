@@ -8,7 +8,7 @@ Supports multiple DeepFace models with clean, modular architecture.
 import os
 import logging
 from pathlib import Path
-from typing import Optional, Dict, List, Tuple, Any
+from typing import Optional, Dict, List, Tuple, Any, Union
 from collections import defaultdict
 
 import numpy as np
@@ -642,25 +642,143 @@ def evaluate_models(
     print("\n" + "="*60 + "\n")
 
 
-if __name__ == "__main__":
-    # Example usage
-    import sys
+def recognize_students_from_group_photo(
+    group_image: Union[str, np.ndarray],
+    student_usernames: List[str],
+    media_root: str,
+    model_name: str = "ArcFace",
+    threshold: Optional[float] = None
+) -> List[str]:
+    """
+    Recognize students from a group photo.
     
-    if len(sys.argv) < 3:
-        print("Usage: python face_recognition.py <group_image> <dataset_dir> [model_name]")
-        print("Example: python face_recognition.py class_photo.jpg dataset_faces ArcFace")
-        sys.exit(1)
+    This function takes a group photo and a list of student usernames,
+    loads their face embeddings from their dataset folders, and returns
+    the list of recognized student usernames.
     
-    group_image = sys.argv[1]
-    dataset = sys.argv[2]
-    model = sys.argv[3] if len(sys.argv) > 3 else "ArcFace"
+    Args:
+        group_image: Path to group photo or numpy array (BGR format)
+        student_usernames: List of student usernames to recognize
+        media_root: Root directory where student images are stored (MEDIA_ROOT)
+        model_name: DeepFace model to use ("ArcFace", "Facenet512", or "VGG-Face")
+        threshold: Recognition threshold (uses model default if None)
+        
+    Returns:
+        List of recognized student usernames (may be empty if no matches)
+        
+    Example:
+        >>> recognized = recognize_students_from_group_photo(
+        ...     "class_photo.jpg",
+        ...     ["student1", "student2", "student3"],
+        ...     "/path/to/media"
+        ... )
+        >>> print(f"Recognized: {recognized}")
+    """
+    # Validate model name
+    if model_name not in MODEL_CONFIGS:
+        raise ValueError(
+            f"Unsupported model: {model_name}. "
+            f"Supported models: {list(MODEL_CONFIGS.keys())}"
+        )
     
-    # Run recognition
-    annotated_img, names = recognize_attendance(
-        group_image_path=group_image,
-        dataset_dir=dataset,
-        model_name=model
+    if threshold is None:
+        threshold = MODEL_CONFIGS[model_name]["threshold"]
+    
+    logger.info(f"Recognizing students from group photo using model: {model_name}")
+    logger.info(f"Looking for {len(student_usernames)} students")
+    
+    # Load group image
+    if isinstance(group_image, str):
+        logger.info(f"Loading group image from: {group_image}")
+        group_image_array = _load_image(group_image)
+    else:
+        group_image_array = group_image
+    
+    # Build dataset embeddings from student folders
+    # Each student has images in: media_root/images/{username}/dataset/
+    dataset_embeddings = {}
+    media_path = Path(media_root)
+    
+    for username in student_usernames:
+        student_dataset_dir = media_path / 'images' / username / 'dataset'
+        
+        if not student_dataset_dir.exists():
+            logger.warning(f"Dataset directory not found for {username}: {student_dataset_dir}")
+            continue
+        
+        # Check if there are any images
+        image_files = sorted(student_dataset_dir.glob("*.jpg")) + \
+                     sorted(student_dataset_dir.glob("*.jpeg")) + \
+                     sorted(student_dataset_dir.glob("*.png"))
+        
+        if not image_files:
+            logger.warning(f"No images found for {username} in {student_dataset_dir}")
+            continue
+        
+        logger.info(f"Loading embeddings for student: {username}")
+        embeddings_list = []
+        
+        for img_path in image_files:
+            cache_key = (str(media_root), model_name, username, str(img_path))
+            
+            # Check cache first
+            if cache_key in _embedding_cache:
+                embedding = _embedding_cache[cache_key]
+                embeddings_list.append(embedding)
+                logger.debug(f"Using cached embedding for {img_path.name}")
+                continue
+            
+            try:
+                # Generate embedding using DeepFace
+                embedding_obj = DeepFace.represent(
+                    img_path=str(img_path),
+                    model_name=MODEL_CONFIGS[model_name]["model"],
+                    detector_backend="retinaface",
+                    enforce_detection=False
+                )
+                
+                if embedding_obj:
+                    if isinstance(embedding_obj, dict):
+                        embedding = np.array(embedding_obj['embedding'])
+                    else:
+                        embedding = np.array(embedding_obj[0]['embedding'])
+                    
+                    # Cache the embedding
+                    _embedding_cache[cache_key] = embedding
+                    embeddings_list.append(embedding)
+                    logger.debug(f"Loaded embedding from {img_path.name}")
+                    
+            except Exception as e:
+                logger.warning(f"Failed to process {img_path} for {username}: {e}")
+                continue
+        
+        if embeddings_list:
+            dataset_embeddings[username] = embeddings_list
+            logger.info(f"Loaded {len(embeddings_list)} embeddings for {username}")
+        else:
+            logger.warning(f"No valid embeddings found for {username}")
+    
+    if not dataset_embeddings:
+        logger.warning("No valid embeddings found for any student")
+        return []
+    
+    logger.info(f"Loaded embeddings for {len(dataset_embeddings)} students")
+    
+    # Detect and recognize faces in group photo
+    logger.info("Detecting and recognizing faces in group photo...")
+    detections = _detect_and_recognize_faces(
+        group_image_array,
+        dataset_embeddings,
+        model_name,
+        threshold
     )
     
-    print(f"Recognition complete! Found: {names}")
-
+    # Extract unique recognized usernames (exclude 'Unknown')
+    recognized_usernames = sorted(set(
+        det['name'] for det in detections 
+        if det['name'] != 'Unknown' and det['name'] in student_usernames
+    ))
+    
+    logger.info(f"Recognized {len(recognized_usernames)} students: {recognized_usernames}")
+    
+    return recognized_usernames

@@ -1,7 +1,16 @@
 import random, string
+import base64
+import json
+from datetime import date
 from rest_framework import generics, permissions, status
 from rest_framework.response import Response
 from rest_framework.views import APIView
+from rest_framework.parsers import MultiPartParser, FormParser
+from drf_yasg.utils import swagger_auto_schema
+from drf_yasg import openapi
+from django.conf import settings
+from pathlib import Path
+import tempfile
 from .models import Classroom, ClassMembership, AttendanceRecord
 from .serializers import (
     ClassJoinSerializer, StudentClassroomSerializer, TeacherClassroomSerializer,
@@ -12,6 +21,7 @@ from .serializers import (
 from .services import InstructorStudentService
 from .permissions import IsTeacher, IsStudent
 from users.models import CustomUser
+from attendance_model.face_recognition import recognize_students_from_group_photo
 
 
 # استاد: ایجاد کلاس
@@ -278,3 +288,287 @@ class ClassParticipantsView(APIView):
         serializer.is_valid(raise_exception=True)
         
         return Response(serializer.validated_data)
+
+
+# Group photo attendance API: Take group photo and record attendance
+class GroupPhotoAttendanceView(APIView):
+    """
+    API endpoint to take a group photo and record attendance for students in a class.
+    Only accessible by the teacher of the class.
+    
+    Supports two input methods:
+    1. Multipart form data: photo file upload
+    2. JSON: base64-encoded image in 'image' or 'photo' field
+    """
+    permission_classes = [permissions.IsAuthenticated]
+    parser_classes = [MultiPartParser, FormParser]
+
+    def _process_image_input(self, request):
+        """
+        Process image input from either file upload or base64 JSON.
+        Returns the path to a temporary file containing the image.
+        """
+        temp_file_path = None
+        
+        # Method 1: Check for file upload (multipart form data)
+        if 'photo' in request.FILES:
+            photo = request.FILES['photo']
+            with tempfile.NamedTemporaryFile(delete=False, suffix='.jpg') as temp_file:
+                for chunk in photo.chunks():
+                    temp_file.write(chunk)
+                temp_file_path = temp_file.name
+            return temp_file_path
+        
+        # Method 2: Check for base64-encoded image in JSON
+        # Parse JSON manually if content-type is application/json
+        json_data = None
+        if request.content_type and 'application/json' in request.content_type:
+            try:
+                json_data = json.loads(request.body.decode('utf-8'))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                pass
+        
+        # Try 'image' field first (common for base64), then 'photo'
+        # Check both request.data (form data) and json_data (JSON)
+        image_data = None
+        if json_data:
+            image_data = json_data.get('image') or json_data.get('photo')
+        if not image_data:
+            image_data = request.data.get('image') or request.data.get('photo')
+        
+        if image_data:
+            try:
+                # Handle base64 string (with or without data URL prefix)
+                if isinstance(image_data, str):
+                    # Remove data URL prefix if present (e.g., "data:image/jpeg;base64,...")
+                    if ',' in image_data:
+                        image_data = image_data.split(',')[1]
+                    
+                    # Decode base64
+                    image_bytes = base64.b64decode(image_data)
+                    
+                    # Save to temporary file
+                    with tempfile.NamedTemporaryFile(delete=False, suffix='.jpg') as temp_file:
+                        temp_file.write(image_bytes)
+                        temp_file_path = temp_file.name
+                    return temp_file_path
+                else:
+                    return Response(
+                        {'error': 'فرمت تصویر نامعتبر است. باید رشته base64 باشد'},
+                        status=status.HTTP_400_BAD_REQUEST
+                    )
+            except Exception as e:
+                return Response(
+                    {'error': f'خطا در پردازش تصویر base64: {str(e)}'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+        
+        # No image found
+        return None
+
+    @swagger_auto_schema(
+        operation_description="Upload a group photo and automatically record attendance for recognized students in the class. Supports both file upload (multipart/form-data) and base64-encoded image (JSON).",
+        manual_parameters=[
+            openapi.Parameter(
+                'photo',
+                openapi.IN_FORM,
+                description='Group photo image file (required for multipart/form-data upload)',
+                type=openapi.TYPE_FILE,
+                required=True
+            ),
+            openapi.Parameter(
+                'date',
+                openapi.IN_FORM,
+                description='Attendance date in YYYY-MM-DD format (optional, defaults to today)',
+                type=openapi.TYPE_STRING,
+                required=False
+            ),
+            openapi.Parameter(
+                'classroom_id',
+                openapi.IN_PATH,
+                description='ID of the classroom',
+                type=openapi.TYPE_INTEGER,
+                required=True
+            )
+        ],
+        responses={
+            200: openapi.Response(
+                description='Attendance recorded successfully',
+                schema=openapi.Schema(
+                    type=openapi.TYPE_OBJECT,
+                    properties={
+                        'message': openapi.Schema(type=openapi.TYPE_STRING),
+                        'classroom_id': openapi.Schema(type=openapi.TYPE_INTEGER),
+                        'classroom_name': openapi.Schema(type=openapi.TYPE_STRING),
+                        'date': openapi.Schema(type=openapi.TYPE_STRING),
+                        'total_students': openapi.Schema(type=openapi.TYPE_INTEGER),
+                        'recognized_students': openapi.Schema(type=openapi.TYPE_INTEGER),
+                        'not_recognized_students': openapi.Schema(type=openapi.TYPE_INTEGER),
+                        'recognized_usernames': openapi.Schema(
+                            type=openapi.TYPE_ARRAY,
+                            items=openapi.Schema(type=openapi.TYPE_STRING)
+                        )
+                    }
+                )
+            ),
+            400: openapi.Response(description='Bad request - missing image or invalid date format'),
+            403: openapi.Response(description='Forbidden - user is not the teacher of this class'),
+            404: openapi.Response(description='Classroom not found'),
+            500: openapi.Response(description='Internal server error - image processing failed')
+        },
+        tags=['Attendance']
+    )
+    def post(self, request, classroom_id):
+        """
+        Process group photo and record attendance.
+        
+        Input methods:
+        1. Multipart form data:
+           - photo: Image file (required)
+           - date: Optional date string (YYYY-MM-DD), defaults to today
+        
+        2. JSON:
+           - image or photo: Base64-encoded image string (required)
+           - date: Optional date string (YYYY-MM-DD), defaults to today
+        """
+        # Validate classroom exists and user is the teacher
+        try:
+            classroom = Classroom.objects.get(id=classroom_id)
+        except Classroom.DoesNotExist:
+            return Response(
+                {'error': 'کلاس با این شناسه پیدا نشد'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        
+        # Check if the user is the teacher of this class
+        if classroom.teacher != request.user:
+            return Response(
+                {'error': 'شما اجازه دسترسی به این کلاس را ندارید'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        
+        # Process image input (file upload or base64)
+        image_result = self._process_image_input(request)
+        
+        # Check if image_result is an error response
+        if isinstance(image_result, Response):
+            return image_result
+        
+        # Check if no image was provided
+        if image_result is None:
+            return Response(
+                {'error': 'عکس گروهی ارسال نشده است. لطفاً فایل تصویر یا رشته base64 ارسال کنید'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        temp_file_path = image_result
+        
+        # Get attendance date (default to today)
+        # Check both JSON data and form data
+        json_data = None
+        if request.content_type and 'application/json' in request.content_type:
+            try:
+                json_data = json.loads(request.body.decode('utf-8'))
+            except (json.JSONDecodeError, UnicodeDecodeError):
+                pass
+        
+        attendance_date_str = None
+        if json_data:
+            attendance_date_str = json_data.get('date')
+        if not attendance_date_str:
+            attendance_date_str = request.data.get('date')
+        if attendance_date_str:
+            try:
+                attendance_date = date.fromisoformat(attendance_date_str)
+            except ValueError:
+                # Clean up temp file before returning error
+                try:
+                    Path(temp_file_path).unlink()
+                except Exception:
+                    pass
+                return Response(
+                    {'error': 'فرمت تاریخ نامعتبر است. از فرمت YYYY-MM-DD استفاده کنید'},
+                    status=status.HTTP_400_BAD_REQUEST
+                )
+        else:
+            attendance_date = date.today()
+        
+        # Get all approved students in this class
+        memberships = ClassMembership.objects.filter(
+            classroom=classroom,
+            is_approved=True
+        ).select_related('student')
+        
+        if not memberships.exists():
+            # Clean up temp file before returning error
+            try:
+                Path(temp_file_path).unlink()
+            except Exception:
+                pass
+            return Response(
+                {'error': 'هیچ دانشجویی در این کلاس تأیید نشده است'},
+                status=status.HTTP_400_BAD_REQUEST
+            )
+        
+        # Get list of student usernames
+        student_usernames = [membership.student.username for membership in memberships]
+        
+        try:
+            # Recognize students from group photo
+            recognized_usernames = recognize_students_from_group_photo(
+                group_image=temp_file_path,
+                student_usernames=student_usernames,
+                media_root=str(settings.MEDIA_ROOT),
+                model_name="ArcFace"
+            )
+            
+            # Record attendance for recognized students
+            recognized_count = 0
+            not_recognized_count = 0
+            
+            for membership in memberships:
+                student_username = membership.student.username
+                is_present = student_username in recognized_usernames
+                
+                # Get or create attendance record
+                attendance_record, created = AttendanceRecord.objects.get_or_create(
+                    membership=membership,
+                    date=attendance_date,
+                    defaults={'is_present': is_present}
+                )
+                
+                # Update if record already exists
+                if not created:
+                    attendance_record.is_present = is_present
+                    attendance_record.save()
+                
+                if is_present:
+                    recognized_count += 1
+                else:
+                    not_recognized_count += 1
+            
+            # Prepare response
+            response_data = {
+                'message': 'حضور و غیاب با موفقیت ثبت شد',
+                'classroom_id': classroom_id,
+                'classroom_name': classroom.name,
+                'date': str(attendance_date),
+                'total_students': len(student_usernames),
+                'recognized_students': recognized_count,
+                'not_recognized_students': not_recognized_count,
+                'recognized_usernames': recognized_usernames
+            }
+            
+            return Response(response_data, status=status.HTTP_200_OK)
+            
+        except Exception as e:
+            return Response(
+                {'error': f'خطا در پردازش عکس: {str(e)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR
+            )
+        finally:
+            # Clean up temporary file
+            try:
+                Path(temp_file_path).unlink()
+            except Exception:
+                pass

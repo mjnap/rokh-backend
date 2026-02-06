@@ -12,4 +12,5 @@ urlpatterns = [
     path('approve/<int:pk>/', ApproveMembershipView.as_view(), name='approve-member'),
     path('<int:classroom_id>/attendance/', AttendanceListView.as_view(), name='attendance-list'),
     path('<int:classroom_id>/participants/', ClassParticipantsView.as_view(), name='class-participants'),
+    path('<int:classroom_id>/attendance/group-photo/', GroupPhotoAttendanceView.as_view(), name='group-photo-attendance'),
 ]

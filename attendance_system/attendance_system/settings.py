@@ -155,3 +155,8 @@ SWAGGER_SETTINGS = {
     },
     'USE_SESSION_AUTH': False,
 }
+
+# Face Extraction Settings
+# If True, photos will be processed through extract_faces before being saved.
+# If False, photos will be saved as-is without face extraction.
+EXTRACT_FACES_ON_UPLOAD = False
