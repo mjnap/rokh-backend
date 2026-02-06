@@ -42,6 +42,21 @@ class AttendanceRecord(models.Model):
         return f"{self.membership.student.username} - {self.date} ({'حاضر' if self.is_present else 'غایب'})"
 
 
+class ClassPhoto(models.Model):
+    """Model to store group photos taken during attendance recording"""
+    classroom = models.ForeignKey(Classroom, on_delete=models.CASCADE, related_name='class_photos')
+    date = models.DateField()
+    photo = models.ImageField(upload_to='class_photos/%Y/%m/%d/')
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        unique_together = ('classroom', 'date')
+        ordering = ['date']
+
+    def __str__(self):
+        return f"{self.classroom.name} - {self.date}"
+
+
 # در آینده: ماژول تشخیص چهره
 # class FaceRecognition(models.Model):
 #     user = models.OneToOneField(User, on_delete=models.CASCADE)

@@ -11,7 +11,8 @@ from drf_yasg import openapi
 from django.conf import settings
 from pathlib import Path
 import tempfile
-from .models import Classroom, ClassMembership, AttendanceRecord
+import jdatetime
+from .models import Classroom, ClassMembership, AttendanceRecord, ClassPhoto
 from .serializers import (
     ClassJoinSerializer, StudentClassroomSerializer, TeacherClassroomSerializer,
     ClassroomCreateSerializer, ClassMembershipSerializer, AttendanceRecordSerializer,
@@ -547,6 +548,25 @@ class GroupPhotoAttendanceView(APIView):
                 else:
                     not_recognized_count += 1
             
+            # Save the group photo
+            try:
+                from django.core.files import File
+                with open(temp_file_path, 'rb') as f:
+                    photo_file = File(f, name=f"class_{classroom_id}_{attendance_date}.jpg")
+                    class_photo, created = ClassPhoto.objects.get_or_create(
+                        classroom=classroom,
+                        date=attendance_date,
+                        defaults={'photo': photo_file}
+                    )
+                    if not created:
+                        class_photo.photo = photo_file
+                        class_photo.save()
+            except Exception as e:
+                # Log error but don't fail the request
+                import logging
+                logger = logging.getLogger(__name__)
+                logger.error(f"Failed to save class photo: {str(e)}")
+            
             # Prepare response
             response_data = {
                 'message': 'حضور و غیاب با موفقیت ثبت شد',
@@ -572,3 +592,182 @@ class GroupPhotoAttendanceView(APIView):
                 Path(temp_file_path).unlink()
             except Exception:
                 pass
+
+
+# API to get list of registered days for a class
+class ClassRegisteredDaysView(APIView):
+    """
+    API endpoint to get a list of registered days for a class.
+    Returns date in solar calendar format, session number, absentee list, and raw photo.
+    """
+    permission_classes = [permissions.IsAuthenticated]
+
+    def _convert_to_persian_date(self, date_obj):
+        """Convert Gregorian date to Persian solar calendar format"""
+        try:
+            jalali_date = jdatetime.date.fromgregorian(date=date_obj)
+            # Persian day names
+            day_names = ['شنبه', 'یکشنبه', 'دوشنبه', 'سه‌شنبه', 'چهارشنبه', 'پنج‌شنبه', 'جمعه']
+            day_name = day_names[jalali_date.weekday()]
+            # Persian month names
+            month_names = ['فروردین', 'اردیبهشت', 'خرداد', 'تیر', 'مرداد', 'شهریور',
+                          'مهر', 'آبان', 'آذر', 'دی', 'بهمن', 'اسفند']
+            month_name = month_names[jalali_date.month - 1]
+            return f"{day_name} {jalali_date.day} {month_name}"
+        except Exception:
+            return str(date_obj)
+
+    def _get_session_number(self, date_obj, all_dates):
+        """Get session number based on date order (1-indexed)"""
+        sorted_dates = sorted(all_dates)
+        try:
+            return sorted_dates.index(date_obj) + 1
+        except ValueError:
+            return 0
+
+    @swagger_auto_schema(
+        operation_description="Get list of registered days for a class with attendance information",
+        manual_parameters=[
+            openapi.Parameter(
+                'classroom_id',
+                openapi.IN_PATH,
+                description='ID of the classroom',
+                type=openapi.TYPE_INTEGER,
+                required=True
+            )
+        ],
+        responses={
+            200: openapi.Response(
+                description='List of registered days',
+                schema=openapi.Schema(
+                    type=openapi.TYPE_OBJECT,
+                    properties={
+                        'registered_days': openapi.Schema(
+                            type=openapi.TYPE_ARRAY,
+                            items=openapi.Schema(
+                                type=openapi.TYPE_OBJECT,
+                                properties={
+                                    'date': openapi.Schema(type=openapi.TYPE_STRING, description='Date in solar calendar format'),
+                                    'session_number': openapi.Schema(type=openapi.TYPE_STRING, description='Session number in Persian'),
+                                    'absentees': openapi.Schema(
+                                        type=openapi.TYPE_ARRAY,
+                                        items=openapi.Schema(
+                                            type=openapi.TYPE_OBJECT,
+                                            properties={
+                                                'first_name': openapi.Schema(type=openapi.TYPE_STRING),
+                                                'last_name': openapi.Schema(type=openapi.TYPE_STRING),
+                                                'avatar': openapi.Schema(type=openapi.TYPE_STRING, description='Avatar URL')
+                                            }
+                                        )
+                                    ),
+                                    'photo': openapi.Schema(type=openapi.TYPE_STRING, description='Raw photo URL')
+                                }
+                            )
+                        )
+                    }
+                )
+            ),
+            404: openapi.Response(description='Classroom not found'),
+            403: openapi.Response(description='Forbidden - user is not authorized')
+        },
+        tags=['Attendance']
+    )
+    def get(self, request, classroom_id):
+        """
+        Get list of registered days for a class.
+        
+        Returns:
+        - date: Date in solar calendar format (e.g., "شنبه 7 مهر")
+        - session_number: Session number in Persian (e.g., "جلسه اول")
+        - absentees: List of absent students with first name, last name, and avatar
+        - photo: URL to the raw photo of the class recorded on that day
+        """
+        try:
+            classroom = Classroom.objects.get(id=classroom_id)
+        except Classroom.DoesNotExist:
+            return Response(
+                {'error': 'کلاس با این شناسه پیدا نشد'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        
+        # Check if user is authorized (teacher or student in the class)
+        is_teacher = classroom.teacher == request.user
+        is_student = ClassMembership.objects.filter(
+            classroom=classroom,
+            student=request.user,
+            is_approved=True
+        ).exists()
+        
+        if not (is_teacher or is_student):
+            return Response(
+                {'error': 'شما اجازه دسترسی به این کلاس را ندارید'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        
+        # Get all unique dates where attendance was recorded for this class
+        attendance_dates = AttendanceRecord.objects.filter(
+            membership__classroom=classroom
+        ).values_list('date', flat=True).distinct().order_by('date')
+        
+        # Persian ordinal numbers
+        ordinal_numbers = ['اول', 'دوم', 'سوم', 'چهارم', 'پنجم', 'ششم', 'هفتم', 'هشتم', 
+                          'نهم', 'دهم', 'یازدهم', 'دوازدهم', 'سیزدهم', 'چهاردهم', 'پانزدهم',
+                          'شانزدهم', 'هفدهم', 'هجدهم', 'نوزدهم', 'بیستم']
+        
+        registered_days = []
+        all_dates = list(attendance_dates)
+        
+        for attendance_date in all_dates:
+            # Convert to Persian date
+            persian_date = self._convert_to_persian_date(attendance_date)
+            
+            # Get session number
+            session_index = self._get_session_number(attendance_date, all_dates) - 1
+            if session_index < len(ordinal_numbers):
+                session_number = f"جلسه {ordinal_numbers[session_index]}"
+            else:
+                session_number = f"جلسه {session_index + 1}"
+            
+            # Get absentees (students who were not present on this date)
+            absent_records = AttendanceRecord.objects.filter(
+                membership__classroom=classroom,
+                date=attendance_date,
+                is_present=False
+            ).select_related('membership__student')
+            
+            absentees = []
+            for record in absent_records:
+                student = record.membership.student
+                # Split name into first and last name (assuming name is "FirstName LastName")
+                name_parts = student.name.split(' ', 1)
+                first_name = name_parts[0] if name_parts else student.name
+                last_name = name_parts[1] if len(name_parts) > 1 else ''
+                
+                absentees.append({
+                    'first_name': first_name,
+                    'last_name': last_name,
+                    'avatar': student.get_avatar_url(request=request)
+                })
+            
+            # Get photo URL if exists
+            photo_url = None
+            try:
+                class_photo = ClassPhoto.objects.get(classroom=classroom, date=attendance_date)
+                if class_photo.photo:
+                    photo_url = class_photo.photo.url
+                    # Make it absolute URL if request is available
+                    if request:
+                        photo_url = request.build_absolute_uri(photo_url)
+            except ClassPhoto.DoesNotExist:
+                pass
+            
+            registered_days.append({
+                'date': persian_date,
+                'session_number': session_number,
+                'absentees': absentees,
+                'photo': photo_url
+            })
+        
+        return Response({
+            'registered_days': registered_days
+        }, status=status.HTTP_200_OK)
