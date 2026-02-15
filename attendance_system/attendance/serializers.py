@@ -101,3 +101,8 @@ class ClassParticipantsResponseSerializer(serializers.Serializer):
     """Serializer for class participants API response"""
     participants = ClassParticipantSerializer(many=True)
     total_participants = serializers.IntegerField()
+
+
+class AddStudentToClassSerializer(serializers.Serializer):
+    """Serializer for adding a student to a class by username"""
+    username = serializers.CharField(required=True, help_text="Username of the student to add")

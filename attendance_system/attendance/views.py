@@ -17,7 +17,7 @@ from .serializers import (
     ClassJoinSerializer, StudentClassroomSerializer, TeacherClassroomSerializer,
     ClassroomCreateSerializer, ClassMembershipSerializer, AttendanceRecordSerializer,
     StudentWithCoursesSerializer, TeacherDetailsSerializer, StudentDetailsSerializer,
-    ClassParticipantSerializer, ClassParticipantsResponseSerializer
+    ClassParticipantSerializer, ClassParticipantsResponseSerializer, AddStudentToClassSerializer
 )
 from .services import InstructorStudentService
 from .permissions import IsTeacher, IsStudent
@@ -111,6 +111,121 @@ class ApproveMembershipView(generics.UpdateAPIView):
         membership.is_approved = True
         membership.save()
         return Response({'message': 'دانشجو با موفقیت تأیید شد'})
+
+
+# استاد: افزودن دانشجو به کلاس با استفاده از نام کاربری
+class AddStudentToClassView(APIView):
+    """
+    API endpoint for teachers to add a student to a class by providing
+    the classroom ID and student username.
+    """
+    permission_classes = [IsTeacher]
+
+    @swagger_auto_schema(
+        operation_description="Add a student to a class by username. Only accessible by the teacher of the class.",
+        request_body=AddStudentToClassSerializer,
+        manual_parameters=[
+            openapi.Parameter(
+                'classroom_id',
+                openapi.IN_PATH,
+                description='ID of the classroom',
+                type=openapi.TYPE_INTEGER,
+                required=True
+            )
+        ],
+        responses={
+            200: openapi.Response(
+                description='Student added successfully',
+                schema=openapi.Schema(
+                    type=openapi.TYPE_OBJECT,
+                    properties={
+                        'message': openapi.Schema(type=openapi.TYPE_STRING),
+                        'classroom_id': openapi.Schema(type=openapi.TYPE_INTEGER),
+                        'classroom_name': openapi.Schema(type=openapi.TYPE_STRING),
+                        'student_username': openapi.Schema(type=openapi.TYPE_STRING),
+                        'student_name': openapi.Schema(type=openapi.TYPE_STRING)
+                    }
+                )
+            ),
+            400: openapi.Response(description='Bad request - invalid input or student already in class'),
+            403: openapi.Response(description='Forbidden - user is not the teacher of this class'),
+            404: openapi.Response(description='Classroom or student not found')
+        },
+        tags=['Classroom Management']
+    )
+    def post(self, request, classroom_id):
+        """
+        Add a student to a class.
+        
+        Request body:
+        - username: Username of the student to add (required)
+        """
+        # Validate input
+        serializer = AddStudentToClassSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        username = serializer.validated_data['username']
+        
+        # Verify classroom exists
+        try:
+            classroom = Classroom.objects.get(id=classroom_id)
+        except Classroom.DoesNotExist:
+            return Response(
+                {'error': 'کلاس با این شناسه پیدا نشد'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        
+        # Verify user is the teacher of this class
+        if classroom.teacher != request.user:
+            return Response(
+                {'error': 'شما اجازه افزودن دانشجو به این کلاس را ندارید'},
+                status=status.HTTP_403_FORBIDDEN
+            )
+        
+        # Find student by username
+        try:
+            student = CustomUser.objects.get(username=username, role=CustomUser.STUDENT)
+        except CustomUser.DoesNotExist:
+            return Response(
+                {'error': f'دانشجویی با نام کاربری "{username}" پیدا نشد'},
+                status=status.HTTP_404_NOT_FOUND
+            )
+        
+        # Create or update membership (automatically approve since teacher is adding directly)
+        membership, created = ClassMembership.objects.get_or_create(
+            student=student,
+            classroom=classroom,
+            defaults={'is_approved': True}
+        )
+        
+        if not created:
+            # If membership already exists, update it to approved
+            if not membership.is_approved:
+                membership.is_approved = True
+                membership.save()
+                return Response({
+                    'message': 'دانشجو با موفقیت به کلاس اضافه شد',
+                    'classroom_id': classroom.id,
+                    'classroom_name': classroom.name,
+                    'student_username': student.username,
+                    'student_name': student.name,
+                    'note': 'درخواست قبلی این دانشجو تأیید شد'
+                }, status=status.HTTP_200_OK)
+            else:
+                return Response({
+                    'message': 'این دانشجو قبلاً در این کلاس عضو است',
+                    'classroom_id': classroom.id,
+                    'classroom_name': classroom.name,
+                    'student_username': student.username,
+                    'student_name': student.name
+                }, status=status.HTTP_200_OK)
+        
+        return Response({
+            'message': 'دانشجو با موفقیت به کلاس اضافه شد',
+            'classroom_id': classroom.id,
+            'classroom_name': classroom.name,
+            'student_username': student.username,
+            'student_name': student.name
+        }, status=status.HTTP_200_OK)
 
 
 # استاد یا دانشجو: لیست حضور و غیاب کلاس در یک روز
